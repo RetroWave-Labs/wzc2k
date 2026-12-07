@@ -33,6 +33,7 @@ static BOOL other_dongle;
 static unsigned scans, disassociations, wakes, joins;
 static BOOL radio_off, ap_visible = TRUE, extra_networks, media_connected, fail_disassociate, scan_wakes_radio;
 static struct w2_bind_history history;
+static ULONG interruption, paused;
 static BOOL result_protocol;
 static DWORD simulated_status, required_capacity, oid_calls;
 static BOOL rng_available = TRUE;
@@ -126,7 +127,7 @@ static BOOL WINAPI transport(HANDLE device_handle, DWORD code, LPVOID input, DWO
             *used = 6;
         }
     } else if (r->operation == W2_MEDIA) {
-        struct w2_media media = {.connected = media_connected};
+        struct w2_media media = {.connected = media_connected, .interruption = interruption, .paused = paused};
         assert(capacity == sizeof(media));
         memcpy(output, &media, sizeof(media));
         *used = sizeof(media);
@@ -492,6 +493,26 @@ static void manual_timeout_test(void)
     assert(!RegDeleteKeyW(HKEY_CURRENT_USER, test_profile_key));
     puts("Manual connection replay passed: WPA2 silence, association timeout, password correction and reconnect.");
 }
+static void resume_test(void)
+{
+    struct station s = {.phase = ONLINE, .saved = TRUE, .want = TRUE, .radio = TRUE, .installed = TRUE};
+    unsigned before = scans;
+    ++interruption;
+    paused = 1;
+    tick(&s);
+    assert(s.paused && !s.installed && !s.radio && s.phase == RETRY && scans == before);
+    paused = 0;
+    tick(&s);
+    assert(!s.paused && s.phase == SEARCH && scans == before + 1);
+    /* Both notifications may arrive between two polls, including while manually disconnected. */
+    s.want = FALSE;
+    s.phase = IDLE;
+    ++interruption;
+    tick(&s);
+    assert(s.phase == IDLE && scans == before + 1);
+    interruption = scans = disassociations = 0;
+    radio_off = FALSE;
+}
 static void oid_result_test(void)
 {
     struct station s = {0};
@@ -520,6 +541,7 @@ static void oid_result_test(void)
 int main(void)
 {
     oid_result_test();
+    resume_test();
     struct station s = {.saved = TRUE, .want = TRUE, .phase = HANDSHAKE};
     BYTE nonce[32] = {9}, counter[8] = {0}, ptk[48], pmk[32], wrapped[32];
     BYTE kde[24] = {221, 22, 0, 15, 172, 1, 1, 0};

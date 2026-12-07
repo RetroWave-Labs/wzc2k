@@ -38,7 +38,8 @@ struct station {
     DWORD since, generation, group_serial, error, profile_error;
     DWORD random_error;
     struct w2_oid_result last_oid_failure;
-    BOOL legacy_oids;
+    BOOL legacy_oids, paused, cleanup_on_resume;
+    ULONG interruption;
     RSNA_STATUS rsna_error;
     const char *rejected_message;
     BOOL seen, want, saved, radio, installed, pairwise_active, load_pending;
@@ -401,13 +402,19 @@ static void collect_network(struct w2_networks *list, const NDIS_WLAN_BSSID_EX *
 }
 /* A previous service instance may have left the miniport disassociated.
  * Try a normal scan first. Only wake an idle adapter with no usable scan. */
+static BOOL read_media(const struct station *s, struct w2_media *media)
+{
+    DWORD n;
+    memset(media, 0, sizeof(*media));
+    return !io(W2_MEDIA, s->adapter.id, 0, NULL, 0, media, sizeof(*media), &n) &&
+           (n == sizeof(*media) || n == offsetof(struct w2_media, interruption));
+}
 static BOOL check_scan_radio(struct station *s)
 {
     if (s->scan_radio != SCAN_UNCHECKED || s->phase == JOIN || s->phase == HANDSHAKE || s->phase == ONLINE)
         return FALSE;
     struct w2_media media;
-    DWORD n;
-    if (io(W2_MEDIA, s->adapter.id, 0, NULL, 0, &media, sizeof(media), &n) || n != sizeof(media))
+    if (!read_media(s, &media) || media.paused)
         return FALSE;
     s->scan_radio = media.connected ? SCAN_READY : SCAN_NEEDS_SSID;
     return !media.connected;
@@ -492,7 +499,7 @@ static DWORD scan(struct station *s)
 {
     if (s->scan_radio != SCAN_NEEDS_SSID) {
         DWORD err = number(s, OID_802_11_BSSID_LIST_SCAN, 0);
-        if (!err || !check_scan_radio(s))
+        if (!err || err == ERROR_NOT_READY || !check_scan_radio(s))
             return err;
     }
     /* Setting a nonempty SSID wakes a legacy NDIS radio after DISASSOCIATE.
@@ -535,10 +542,8 @@ static DWORD leave(struct station *s)
     reset_auth(s);
     s->scan_requested = FALSE;
     struct w2_media media;
-    DWORD n;
-    BOOL pending_join = s->phase == JOIN || s->phase == HANDSHAKE;
-    if (!pending_join && !io(W2_MEDIA, s->adapter.id, 0, NULL, 0, &media, sizeof(media), &n) && n == sizeof(media) &&
-        !media.connected) {
+    BOOL pending_join = s->cleanup_on_resume || s->phase == JOIN || s->phase == HANDSHAKE;
+    if (!pending_join && read_media(s, &media) && !media.connected) {
         s->radio = FALSE;
         s->scan_radio = SCAN_UNCHECKED;
         return ERROR_SUCCESS;
@@ -546,8 +551,7 @@ static DWORD leave(struct station *s)
     DWORD err = number(s, OID_802_11_DISASSOCIATE, 0);
     if (err) {
         s->scan_radio = SCAN_UNCHECKED;
-        if (err != ERROR_GEN_FAILURE || pending_join ||
-            io(W2_MEDIA, s->adapter.id, 0, NULL, 0, &media, sizeof(media), &n) || n != sizeof(media) || media.connected)
+        if (err != ERROR_GEN_FAILURE || pending_join || !read_media(s, &media) || media.connected)
             return err;
     }
     s->radio = FALSE;
@@ -717,10 +721,30 @@ static DWORD frames(struct station *s)
 }
 static void tick(struct station *s)
 {
-    DWORD now = GetTickCount(), elapsed = now - s->since, n, err;
+    DWORD now = GetTickCount(), elapsed = now - s->since, err;
     struct w2_media media;
-    if (io(W2_MEDIA, s->adapter.id, 0, NULL, 0, &media, sizeof(media), &n) || n != sizeof(media))
+    if (!read_media(s, &media))
         return;
+    if (media.interruption != s->interruption) {
+        s->interruption = media.interruption;
+        s->cleanup_on_resume |= s->installed || s->phase == JOIN || s->phase == HANDSHAKE || s->radio;
+        reset_auth(s);
+        s->radio = FALSE;
+        s->rejected_message = NULL;
+        s->scan_requested = FALSE;
+        s->scan_radio = SCAN_UNCHECKED;
+        change(s, s->want ? RETRY : IDLE);
+        s->since -= 5000;
+        elapsed = 5000;
+    }
+    s->paused = media.paused != 0;
+    if (s->paused)
+        return;
+    if (s->cleanup_on_resume) {
+        leave(s);
+        s->cleanup_on_resume = FALSE;
+        media.connected = FALSE;
+    }
     s->radio = media.connected;
     if ((s->phase == HANDSHAKE || s->phase == ONLINE) && (!media.connected || media.generation != s->generation)) {
         fail(s, ERROR_CONNECTION_ABORTED);
@@ -1208,7 +1232,7 @@ void stations_command_bound(const struct w2_command_msg *c, ULONG binding, struc
             break;
         }
         s->automatic = s->want = FALSE;
-        r->error = leave(s);
+        r->error = s->paused ? 0 : leave(s);
         s->error = r->error;
         s->failed_phase = IDLE;
         s->rejected_message = NULL;

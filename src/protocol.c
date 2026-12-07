@@ -101,12 +101,33 @@ static NDIS_STATUS request(struct binding *b, BOOLEAN set, ULONG oid, void *data
     *used = set ? 0 : r.DATA.QUERY_INFORMATION.BytesWritten;
     return status;
 }
+/* Both reset and power may be active on the same binding. */
+enum { PAUSE_RESET = 1, PAUSE_POWER = 2 };
+static void pause_binding(struct binding *b, ULONG reason, BOOLEAN paused)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&b->lock, &irql);
+    if (paused && !(b->media.paused & reason)) {
+        ++b->media.interruption;
+        ++b->media.generation;
+        b->media.connected = FALSE;
+        b->count = 0;
+        b->media.paused |= reason;
+    } else if (!paused)
+        b->media.paused &= ~reason;
+    KeReleaseSpinLock(&b->lock, irql);
+}
 static void NTAPI status_change(NDIS_HANDLE c, NDIS_STATUS s, PVOID buffer, UINT n)
 {
     struct binding *b = c;
     KIRQL irql;
-    (void)buffer;
-    (void)n;
+    if (s == NDIS_STATUS_RESET_START || s == NDIS_STATUS_RESET_END) {
+        NDIS_STATUS result = NDIS_STATUS_SUCCESS;
+        if (s == NDIS_STATUS_RESET_END && buffer && n >= sizeof(result))
+            RtlCopyMemory(&result, buffer, sizeof(result));
+        pause_binding(b, PAUSE_RESET, s == NDIS_STATUS_RESET_START || result != NDIS_STATUS_SUCCESS);
+        return;
+    }
     if (s != NDIS_STATUS_MEDIA_CONNECT && s != NDIS_STATUS_MEDIA_DISCONNECT)
         return;
     KeAcquireSpinLock(&b->lock, &irql);
@@ -120,7 +141,7 @@ static void enqueue(struct binding *b, const UCHAR *bytes, UINT len)
 {
     KIRQL irql;
     KeAcquireSpinLock(&b->lock, &irql);
-    if (b->count < RING) {
+    if (!b->media.paused && b->count < RING) {
         struct frame *f = &b->ring[(b->head + b->count++) % RING];
         f->len = len;
         RtlCopyMemory(f->bytes, bytes, len);
@@ -273,8 +294,19 @@ static void NTAPI unbind_adapter(PNDIS_STATUS out, NDIS_HANDLE context, NDIS_HAN
 }
 static NDIS_STATUS NTAPI pnp(NDIS_HANDLE c, PNET_PNP_EVENT e)
 {
-    (void)c;
-    (void)e;
+    if (c && e->NetEvent == NetEventSetPower) {
+        NDIS_DEVICE_POWER_STATE power;
+        if (!e->Buffer || e->BufferLength < sizeof(power))
+            return NDIS_STATUS_INVALID_DATA;
+        RtlCopyMemory(&power, e->Buffer, sizeof(power));
+        if (power >= NdisDeviceStateD0 && power <= NdisDeviceStateD3) {
+            /* The PASSIVE_LEVEL set-power callback drains the serialized send/OID.
+             * Their NDIS completion callbacks signal the event without taking this mutex. */
+            lock();
+            pause_binding(c, PAUSE_POWER, power != NdisDeviceStateD0);
+            unlock();
+        }
+    }
     return NDIS_STATUS_SUCCESS;
 }
 static NDIS_STATUS send_frame(struct binding *b, void *data, ULONG n)
@@ -369,11 +401,12 @@ static NTSTATUS control(void *data, ULONG in, ULONG capacity, ULONG *used)
             NTSTATUS s = STATUS_SUCCESS;
             KeAcquireSpinLock(&b->lock, &irql);
             if (r.operation == W2_MEDIA) {
-                if (capacity < sizeof(b->media))
+                if (capacity < FIELD_OFFSET(struct w2_media, interruption))
                     s = STATUS_BUFFER_TOO_SMALL;
                 else {
-                    RtlCopyMemory(data, &b->media, sizeof(b->media));
-                    *used = sizeof(b->media);
+                    *used =
+                        capacity >= sizeof(b->media) ? sizeof(b->media) : FIELD_OFFSET(struct w2_media, interruption);
+                    RtlCopyMemory(data, &b->media, *used);
                 }
             } else if (b->count) {
                 struct frame *f = b->ring + b->head;
@@ -389,6 +422,11 @@ static NTSTATUS control(void *data, ULONG in, ULONG capacity, ULONG *used)
             KeReleaseSpinLock(&b->lock, irql);
             return s;
         }
+        KeAcquireSpinLock(&b->lock, &irql);
+        BOOLEAN paused = b->media.paused != 0;
+        KeReleaseSpinLock(&b->lock, irql);
+        if (paused)
+            return STATUS_DEVICE_NOT_READY;
         UCHAR *payload = (UCHAR *)data + sizeof(r);
         if (r.operation == W2_TX)
             return send_frame(b, payload, in - sizeof(r)) == NDIS_STATUS_SUCCESS ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;

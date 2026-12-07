@@ -53,6 +53,7 @@ struct w2_adapter {
 };
 struct w2_media {
     ULONG connected, generation;
+    ULONG interruption, paused;
 };
 enum w2_command {
     CMD_LIST,
