@@ -74,3 +74,11 @@ $(OUT)/test-tray.exe: tests/tray.c src/tray.c src/trayres.h src/wire.h src/acces
 # Read-only diagnostic for Windows 10/11, built separately from the Windows 2000 package.
 $(OUT)/wlan-permissions.exe: tools/wlan-permissions.c | $(PKG)
 	$(CC) -std=c99 -Os -Wall -Wextra -s $< -lwlanapi -o $@
+
+# Supply the path to the separately built RDC hostapd test radio.
+.PHONY: test-hostap
+test-hostap: $(OUT)/hostap-station.exe
+	python3 tests/hostap.py --auth "$(RDC_AUTH)" --station "$<" --wine "$(WINE)"
+
+$(OUT)/hostap-station.exe: tests/hostap-station.c src/station.c src/station.h src/wire.h $(RSNA) $(wildcard vendor/rsna/*.h) | $(PKG)
+	$(TESTCC) -std=gnu11 -O2 -Wall -Wextra -DRSNA_USE_STDINT -Ivendor/rsna $< $(RSNA) -liphlpapi -lcrypt32 -ladvapi32 -o $@

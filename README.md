@@ -130,6 +130,27 @@ available, `make test-tray` exercises both languages, icon sets and USB arrival/
 The unstripped protocol driver and its map are next to the ZIP. The build uses a generated
 MinGW header in the output directory.
 
+### Independent WPA2 interoperability test
+
+The optional Linux target runs the Windows service frame pump under Wine against RDC's loopback
+test radio. The radio uses the hostapd authenticator from the wpa_supplicant 2.11 release.
+Build the radio once from an RDC checkout at commit `03811d5c78cccffdbcb350271ad17ee515c3671d`.
+Set `RDC` to that checkout and place the upstream tarball in the current directory.
+
+```sh
+python3 "$RDC/src/qa/wkwltest/auth/build_auth.py" --cc gcc --archive wpa_supplicant-2.11.tar.gz \
+    --work build/hostap --out build/hostap/wkwlauth
+make test-hostap RDC_AUTH=build/hostap/wkwlauth
+```
+
+The radio verifies the pairwise and group keys from the service's NDIS key requests against its own keys.
+The cases cover a successful connection, a wrong passphrase followed by AP deauthentication and zero key
+installs, and a dropped M4 followed by retransmission. Both successful runs rotate the GTK and check for a
+single pairwise installation. The transport is loopback and uses test credentials.
+
+[RDC test radio](https://github.com/Retro-Driver-Consortium/rdc-winwdm/tree/03811d5c78cccffdbcb350271ad17ee515c3671d/src/qa/wkwltest/auth)
+ · [Upstream release archive](https://w1.fi/releases/wpa_supplicant-2.11.tar.gz)
+
 ## Validation
 
 On a physical ECS K7S5A running Windows 2000, the Atheros AR9227 PCI adapter
