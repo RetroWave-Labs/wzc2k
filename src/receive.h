@@ -58,11 +58,25 @@ static int copy_eapol_packet(PNDIS_PACKET packet, UCHAR copy[W2_MAX_FRAME])
             break;
         UINT remaining = total - offset;
         UINT take = n > remaining ? remaining : n;
+        const UCHAR *bytes = ptr;
+        if (offset < 14 && take >= 14 - offset) {
+            /* The common contiguous case can reject ordinary IP traffic without copying it. */
+            if (!offset) {
+                if (!eapol(bytes, 14))
+                    return 0;
+            } else {
+                UINT header = 14 - offset;
+                RtlCopyMemory(copy + offset, bytes, header);
+                if (!eapol(copy, 14))
+                    return 0;
+                offset += header;
+                bytes += header;
+                take -= header;
+            }
+        }
         if (take)
-            RtlCopyMemory(copy + offset, ptr, take);
+            RtlCopyMemory(copy + offset, bytes, take);
         offset += take;
-        if (offset >= 14 && !eapol(copy, offset))
-            return 0;
         if (n > remaining)
             return eapol(copy, offset) ? -1 : 0;
         NdisGetNextBuffer(buffer, &buffer);

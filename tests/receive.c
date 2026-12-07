@@ -78,7 +78,12 @@ int main(void)
     frame[13] = 0;
     UINT before = lookups;
     assert(!copy_eapol_indication(&binding, &packet, frame, 14, NULL, 0, payload, copy) && lookups == before);
-    assert(!copy_eapol_packet(&packet, copy));
+    memset(copy + 14, 0x55, sizeof(copy) - 14);
+    assert(!copy_eapol_packet(&packet, copy) && copy[14] == 0x55); /* split non-EAPOL header */
+    struct buffer contiguous = {frame, sizeof(frame), NULL};
+    struct packet ethernet = {&contiguous, sizeof(frame)};
+    memset(copy, 0x55, sizeof(copy));
+    assert(!copy_eapol_packet(&ethernet, copy) && copy[0] == 0x55 && copy[14] == 0x55);
     frame[13] = 0x8e;
     tail.size--;
     assert(copy_eapol_packet(&packet, copy) == -1);
