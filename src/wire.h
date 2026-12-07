@@ -18,7 +18,11 @@ enum w2_operation {
     W2_MEDIA,
     W2_BIND_HISTORY,
     W2_QUERY_RESULT,
-    W2_SET_RESULT
+    W2_SET_RESULT,
+    W2_RX_STATS
+};
+struct w2_rx_stats {
+    ULONG ring_full, incomplete;
 };
 struct w2_oid_result {
     ULONG oid, status, needed;

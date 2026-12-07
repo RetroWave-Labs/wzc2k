@@ -58,6 +58,8 @@ int main(void)
         frame[i] = (UCHAR)i;
     frame[12] = 0x88;
     frame[13] = 0x8e;
+    frame[16] = 0;
+    frame[17] = 99;
     struct buffer tail = {frame + 13, sizeof(frame) - 13, NULL};
     struct buffer head = {frame, 13, &tail};
     struct packet packet = {&head, sizeof(frame)};
@@ -71,17 +73,26 @@ int main(void)
                sizeof(frame));
         assert(lookups == i + 1 && !memcmp(frame, copy, sizeof(frame)));
     }
-    assert(!copy_eapol_indication(&binding, NULL, frame, 14, NULL, 0, payload, copy));
-    assert(!copy_eapol_indication(&binding, &packet, frame, 14, NULL, 0, payload - 1, copy));
+    assert(copy_eapol_indication(&binding, NULL, frame, 14, NULL, 0, payload, copy) == -1);
+    assert(copy_eapol_indication(&binding, &packet, frame, 14, NULL, 0, payload - 1, copy) == -1);
     frame[13] = 0;
     UINT before = lookups;
     assert(!copy_eapol_indication(&binding, &packet, frame, 14, NULL, 0, payload, copy) && lookups == before);
     assert(!copy_eapol_packet(&packet, copy));
     frame[13] = 0x8e;
     tail.size--;
-    assert(!copy_eapol_packet(&packet, copy));
+    assert(copy_eapol_packet(&packet, copy) == -1);
     tail.size += 2;
-    assert(!copy_eapol_packet(&packet, copy));
+    assert(copy_eapol_packet(&packet, copy) == -1);
+    struct rx_queue q = {0};
+    for (UINT i = 0; i < RX_RING_SIZE + 1; ++i)
+        queue_indication(&q, frame, sizeof(frame));
+    frame[16] = 0xff;
+    queue_indication(&q, frame, complete_frame(frame, sizeof(frame)));
+    frame[13] = 0;
+    queue_indication(&q, frame, complete_frame(frame, sizeof(frame)));
+    assert(q.count == RX_RING_SIZE && q.stats.ring_full == 1 && q.stats.incomplete == 1);
+
     puts("EAPOL receive passed: full and short lookahead, split Ethernet header and incomplete indications.");
     return 0;
 }

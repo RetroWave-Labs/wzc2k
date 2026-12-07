@@ -126,6 +126,11 @@ static BOOL WINAPI transport(HANDLE device_handle, DWORD code, LPVOID input, DWO
                 ((BYTE *)output)[5] = 9;
             *used = 6;
         }
+    } else if (r->operation == W2_RX_STATS) {
+        struct w2_rx_stats stats = {.ring_full = 2, .incomplete = 3};
+        assert(capacity == sizeof(stats));
+        memcpy(output, &stats, sizeof(stats));
+        *used = sizeof(stats);
     } else if (r->operation == W2_MEDIA) {
         struct w2_media media = {.connected = media_connected, .interruption = interruption, .paused = paused};
         assert(capacity == sizeof(media));

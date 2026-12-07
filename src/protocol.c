@@ -7,11 +7,6 @@
 #include "receive.h"
 
 #define TAG 0x32435a57
-#define RING 12
-struct frame {
-    ULONG len;
-    UCHAR bytes[W2_MAX_FRAME];
-};
 struct binding {
     LIST_ENTRY list;
     struct w2_adapter info;
@@ -21,8 +16,7 @@ struct binding {
     NDIS_STATUS result;
     KSPIN_LOCK lock;
     struct w2_media media;
-    ULONG head, count;
-    struct frame ring[RING];
+    struct rx_queue rx;
 };
 /* Dispatch and unbind serialize at PASSIVE_LEVEL. Each published binding has at
  * most one outstanding request or send. NDIS completion and receive callbacks
@@ -111,7 +105,7 @@ static void pause_binding(struct binding *b, ULONG reason, BOOLEAN paused)
         ++b->media.interruption;
         ++b->media.generation;
         b->media.connected = FALSE;
-        b->count = 0;
+        b->rx.count = 0;
         b->media.paused |= reason;
     } else if (!paused)
         b->media.paused &= ~reason;
@@ -134,36 +128,32 @@ static void NTAPI status_change(NDIS_HANDLE c, NDIS_STATUS s, PVOID buffer, UINT
     b->media.connected = (s == NDIS_STATUS_MEDIA_CONNECT);
     ++b->media.generation;
     if (!b->media.connected)
-        b->count = 0;
+        b->rx.count = 0;
     KeReleaseSpinLock(&b->lock, irql);
 }
-static void enqueue(struct binding *b, const UCHAR *bytes, UINT len)
+static void enqueue(struct binding *b, const UCHAR *bytes, int len)
 {
+    if (!len)
+        return;
     KIRQL irql;
     KeAcquireSpinLock(&b->lock, &irql);
-    if (!b->media.paused && b->count < RING) {
-        struct frame *f = &b->ring[(b->head + b->count++) % RING];
-        f->len = len;
-        RtlCopyMemory(f->bytes, bytes, len);
-    }
+    if (!b->media.paused)
+        queue_indication(&b->rx, bytes, len);
     KeReleaseSpinLock(&b->lock, irql);
 }
 static NDIS_STATUS NTAPI receive(NDIS_HANDLE c, NDIS_HANDLE mac, PVOID hdr, UINT hn, PVOID look, UINT ln, UINT size)
 {
     struct binding *b = c;
     UCHAR copy[W2_MAX_FRAME];
-    UINT len = copy_eapol_indication(b->handle, mac, hdr, hn, look, ln, size, copy);
-    if (!len)
-        return NDIS_STATUS_NOT_ACCEPTED;
+    int len = copy_eapol_indication(b->handle, mac, hdr, hn, look, ln, size, copy);
     enqueue(b, copy, len);
-    return NDIS_STATUS_SUCCESS;
+    return len > 0 ? NDIS_STATUS_SUCCESS : NDIS_STATUS_NOT_ACCEPTED;
 }
 static INT NTAPI receive_packet(NDIS_HANDLE c, PNDIS_PACKET packet)
 {
     UCHAR copy[W2_MAX_FRAME];
-    UINT len = copy_eapol_packet(packet, copy);
-    if (len)
-        enqueue(c, copy, len);
+    int len = copy_eapol_packet(packet, copy);
+    enqueue(c, copy, len);
     /* The miniport can reuse its buffers as soon as the callback returns. */
     return 0;
 }
@@ -397,6 +387,15 @@ static NTSTATUS control(void *data, ULONG in, ULONG capacity, ULONG *used)
         }
         if (b->info.id != r.id)
             continue;
+        if (r.operation == W2_RX_STATS) {
+            if (capacity < sizeof(b->rx.stats))
+                return STATUS_BUFFER_TOO_SMALL;
+            KeAcquireSpinLock(&b->lock, &irql);
+            RtlCopyMemory(data, &b->rx.stats, sizeof(b->rx.stats));
+            KeReleaseSpinLock(&b->lock, irql);
+            *used = sizeof(b->rx.stats);
+            return STATUS_SUCCESS;
+        }
         if (r.operation == W2_MEDIA || r.operation == W2_RX) {
             NTSTATUS s = STATUS_SUCCESS;
             KeAcquireSpinLock(&b->lock, &irql);
@@ -408,15 +407,15 @@ static NTSTATUS control(void *data, ULONG in, ULONG capacity, ULONG *used)
                         capacity >= sizeof(b->media) ? sizeof(b->media) : FIELD_OFFSET(struct w2_media, interruption);
                     RtlCopyMemory(data, &b->media, *used);
                 }
-            } else if (b->count) {
-                struct frame *f = b->ring + b->head;
+            } else if (b->rx.count) {
+                struct frame *f = b->rx.ring + b->rx.head;
                 if (capacity < f->len)
                     s = STATUS_BUFFER_TOO_SMALL;
                 else {
                     RtlCopyMemory(data, f->bytes, f->len);
                     *used = f->len;
-                    b->head = (b->head + 1) % RING;
-                    --b->count;
+                    b->rx.head = (b->rx.head + 1) % RX_RING_SIZE;
+                    --b->rx.count;
                 }
             }
             KeReleaseSpinLock(&b->lock, irql);

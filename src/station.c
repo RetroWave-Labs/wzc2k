@@ -1068,7 +1068,9 @@ void stations_command_bound(const struct w2_command_msg *c, ULONG binding, struc
         return;
     }
     switch (c->command) {
-    case CMD_STATUS:
+    case CMD_STATUS: {
+        struct w2_rx_stats stats;
+        DWORD used;
         tick(s);
         append(r, "Interface: %ls\nRadio associated: %s\nWPA2: %s\nLast error: %lu\nProfile storage error: %lu\n",
                s->adapter.guid, s->radio ? "yes" : "no", phases[s->phase], s->error, s->profile_error);
@@ -1099,8 +1101,11 @@ void stations_command_bound(const struct w2_command_msg *c, ULONG binding, struc
             const char *reason = (unsigned)s->rsna_error < ARRAYSIZE(reasons) ? reasons[s->rsna_error] : NULL;
             append(r, "Last rejected EAPOL-Key: %s (%s)\n", s->rejected_message, reason ? reason : "unknown error");
         }
+        if (!io(W2_RX_STATS, s->adapter.id, 0, NULL, 0, &stats, sizeof(stats), &used) && used == sizeof(stats))
+            append(r, "EAPOL receive drops: queue full %lu, incomplete %lu\n", stats.ring_full, stats.incomplete);
         ip_status(s, r);
         break;
+    }
     case CMD_NETWORKS:
     case CMD_SCAN: {
         ULONG original_id = s->adapter.id;
