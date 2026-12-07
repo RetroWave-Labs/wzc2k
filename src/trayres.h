@@ -95,7 +95,16 @@
 #define S_PROFILES_TITLE 318
 #define S_AUTH_INCOMPLETE 319
 #define S_JOIN_TIMEOUT 320
-#define S_LAST S_JOIN_TIMEOUT
+#define S_BEFORE_M2 321
+#define S_AFTER_M2 322
+#define S_ASSOC_FAILED 323
+#define S_DHCP_WAIT 324
+#define S_NO_STATIC_IP 325
+#define S_LINK_LOCAL 326
+#define S_PAUSED 327
+#define S_WAIT_M1 328
+#define S_WAIT_M3 329
+#define S_LAST S_WAIT_M3
 #define IDC_REVEAL_TYPED 184
 #define IDI_EYE 142
 #define IDI_EYE_OFF 143

@@ -4,7 +4,7 @@
 - [x] Recover authentication across adapter resets and D-state transitions, preserving manual disconnect.
 - [x] Exercise the production supplicant with an independent hostapd authenticator, including rekey and retransmission.
 - [x] Count EAPOL receive queue overflows and incomplete indications per binding.
-- [ ] Distinguish association, WPA2 exchange and IP configuration in the English and Italian tray.
+- [x] Distinguish association, WPA2 exchange and IP configuration in the English and Italian tray.
 
 ## Hardware follow-up
 

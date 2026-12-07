@@ -173,8 +173,25 @@ static UINT state_label(const struct w2_status *s)
 {
     if (!s)
         return service_error ? S_SERVICE : S_NONE;
-    if (s->phase == ONLINE && (!s->address[0] || !strcmp(s->address, "0.0.0.0")))
-        return S_IP;
+    if (s->detail & W2_PAUSED)
+        return S_PAUSED;
+    if (s->error && (s->phase == IDLE || s->phase == RETRY)) {
+        if (s->failed_phase == JOIN)
+            return S_ASSOC_FAILED;
+        if (s->failed_phase == HANDSHAKE && (s->detail & W2_HANDSHAKE_DETAIL))
+            return s->detail & W2_M2_SENT ? S_AFTER_M2 : S_BEFORE_M2;
+    }
+    if (s->phase == HANDSHAKE && (s->detail & W2_HANDSHAKE_DETAIL))
+        return s->detail & W2_M2_SENT ? S_WAIT_M3 : S_WAIT_M1;
+    if (s->phase == ONLINE) {
+        if (!strncmp(s->address, "169.254.", 8))
+            return S_LINK_LOCAL;
+        if (!s->address[0] || !strcmp(s->address, "0.0.0.0")) {
+            if (s->detail & W2_IP_KNOWN)
+                return s->detail & W2_DHCP ? S_DHCP_WAIT : S_NO_STATIC_IP;
+            return S_IP;
+        }
+    }
     return phase_label(s->phase);
 }
 static void summary(const struct w2_status *s, WCHAR out[320])
@@ -229,6 +246,8 @@ static void tray_icon(BOOL balloon)
 static void update_status(void);
 static UINT password_hint(const struct w2_status *s)
 {
+    if (s->failed_phase != HANDSHAKE || !(s->detail & W2_M2_SENT))
+        return 0;
     if (s->error == ERROR_LOGON_FAILURE)
         return S_KEY_FAIL;
     if (s->phase == IDLE && s->failed_phase == HANDSHAKE &&
@@ -640,7 +659,7 @@ static BOOL prepare_action(HWND owner, UINT action, BOOL saved, const struct w2_
 {
     const struct w2_status *s = current();
     if (action == IDC_CONNECT && saved && s && s->error && s->ssid_len == m->ssid_len &&
-        !memcmp(s->ssid, m->ssid, m->ssid_len) && (password_hint(s) || (s->phase == IDLE && !s->saved)))
+        !memcmp(s->ssid, m->ssid, m->ssid_len) && password_hint(s))
         action = IDC_CHANGE_KEY;
     switch (action) {
     case IDC_CONNECT:

@@ -447,7 +447,7 @@ static void manual_timeout_test(void)
     unsigned before_tx = transmits, before_keys = installs;
     incoming_len = m1;
     tick(s); /* The AP receives M2 and never sends M3. */
-    assert(transmits == before_tx + 1 && s->phase == HANDSHAKE);
+    assert(transmits == before_tx + 1 && s->phase == HANDSHAKE && s->sent_m2);
     s->since -= 15001;
     tick(s);
     assert(!s->want && s->phase == IDLE && s->failed_phase == HANDSHAKE && s->error == ERROR_TIMEOUT);
@@ -459,6 +459,7 @@ static void manual_timeout_test(void)
     memset(&result, 0, sizeof(result));
     stations_command_bound(&cmd, 0, &result);
     assert(strstr(result.text, "Last error: 1460") && strstr(result.text, "Check the passphrase"));
+    assert(strstr(result.text, "queue full 2, incomplete 3"));
     assert(s->phase == IDLE && joins == attempts && scans == searches);
     assert(s->known.count == 1 && !memcmp(s->known.items[0].password, "original", 8));
 

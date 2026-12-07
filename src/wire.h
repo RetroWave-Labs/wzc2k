@@ -88,12 +88,14 @@ enum phase { IDLE, SEARCH, JOIN, HANDSHAKE, ONLINE, RETRY };
 #define W2_NETWORKS 128
 #define W2_PROFILES 32
 enum w2_security { W2_OPEN_NETWORK, W2_OTHER_SECURITY, W2_PERSONAL };
+enum w2_status_detail { W2_M2_SENT = 1, W2_IP_KNOWN = 2, W2_DHCP = 4, W2_PAUSED = 8, W2_HANDSHAKE_DETAIL = 16 };
 struct w2_status {
     struct w2_adapter adapter;
     ULONG phase, error, profile_error, failed_phase;
     LONG rssi;
     UCHAR saved, loading, ssid_len, ssid[32], unsupported, radio;
     char address[16], description[132];
+    UCHAR detail;            /* Previously padding, zero in snapshots from earlier services. */
     USHORT profile_revision; /* Occupies tail padding in the version 2 status record. */
 };
 struct w2_snapshot {

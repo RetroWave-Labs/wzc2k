@@ -77,6 +77,7 @@ DWORD w2_exchange(void *data, DWORD size, struct w2_reply *r)
                 s->radio = FALSE;
                 s->saved = FALSE; /* A previous password is still in the saved list. */
                 s->failed_phase = HANDSHAKE;
+                s->detail = W2_HANDSHAKE_DETAIL | W2_M2_SENT;
                 s->error = ERROR_TIMEOUT;
             }
         }
@@ -141,6 +142,21 @@ static HWND wait_key(BOOL italian)
 }
 static DWORD WINAPI drive(void *arg)
 {
+    struct w2_status sample = {.phase = ONLINE, .detail = W2_IP_KNOWN | W2_DHCP};
+    assert(state_label(&sample) == S_DHCP_WAIT);
+    sample.detail = W2_IP_KNOWN;
+    assert(state_label(&sample) == S_NO_STATIC_IP);
+    strcpy(sample.address, "169.254.1.2");
+    assert(state_label(&sample) == S_LINK_LOCAL);
+    sample.phase = IDLE;
+    sample.failed_phase = JOIN;
+    sample.error = ERROR_TIMEOUT;
+    assert(state_label(&sample) == S_ASSOC_FAILED && !password_hint(&sample));
+    sample.failed_phase = HANDSHAKE;
+    sample.detail = W2_HANDSHAKE_DETAIL;
+    assert(state_label(&sample) == S_BEFORE_M2 && !password_hint(&sample));
+    sample.detail |= W2_M2_SENT;
+    assert(state_label(&sample) == S_AFTER_M2 && password_hint(&sample));
     BOOL it = arg != NULL;
     HWND w = NULL, h = NULL;
     for (int i = 0; i < 80 && (!w || !h); ++i) {

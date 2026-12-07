@@ -38,7 +38,7 @@ struct station {
     DWORD since, generation, group_serial, error, profile_error;
     DWORD random_error;
     struct w2_oid_result last_oid_failure;
-    BOOL legacy_oids, paused, cleanup_on_resume;
+    BOOL legacy_oids, paused, cleanup_on_resume, sent_m2, failed_after_m2;
     ULONG interruption;
     RSNA_STATUS rsna_error;
     const char *rejected_message;
@@ -518,6 +518,7 @@ static DWORD scan(struct station *s)
 static void reset_auth(struct station *s)
 {
     RsnaClear(&s->rsna);
+    s->sent_m2 = FALSE;
     s->installed = FALSE;
     s->group_serial = 0;
 }
@@ -572,6 +573,7 @@ static void fail(struct station *s, DWORD err)
 {
     s->error = err;
     s->failed_phase = s->phase;
+    s->failed_after_m2 = s->phase == HANDSHAKE && s->sent_m2;
     if (err && (s->phase == JOIN || s->phase == HANDSHAKE)) {
         if (s->automatic) {
             int pos = profile_index(&s->known, s->profile.ssid.Ssid, s->profile.ssid.SsidLength);
@@ -686,6 +688,8 @@ static DWORD frames(struct station *s)
         err = io(W2_TX, s->adapter.id, 0, out, 14 + outlen, NULL, 0, &done);
         if (err)
             return err;
+        if (state == RSNA_STATE_PTK_NEGOTIATING)
+            s->sent_m2 = TRUE; /* Set only after the miniport accepted the response. */
         if (state == RSNA_STATE_COMPLETED) {
             RSNA_KEYS keys;
             if (RsnaGetKeys(&s->rsna, &keys) != RSNA_OK || keys.tkLen != 16 || keys.gtkLen != 16 || keys.gtkKeyId > 3)
@@ -987,6 +991,9 @@ static void snapshot(struct w2_snapshot *out)
         row->rssi = s->rssi;
         row->error = s->error;
         row->radio = s->radio;
+        row->detail = W2_HANDSHAKE_DETAIL | (s->paused ? W2_PAUSED : 0);
+        if (s->phase == HANDSHAKE ? s->sent_m2 : s->failed_after_m2)
+            row->detail |= W2_M2_SENT;
         row->failed_phase = s->failed_phase;
         row->profile_error = s->profile_error;
         row->saved = s->saved;
@@ -999,6 +1006,7 @@ static void snapshot(struct w2_snapshot *out)
         WideCharToMultiByte(CP_ACP, 0, s->adapter.guid, -1, guid, sizeof(guid), NULL, NULL);
         for (const IP_ADAPTER_INFO *p = list; p; p = p->Next) {
             if (!_stricmp(p->AdapterName, guid)) {
+                row->detail |= W2_IP_KNOWN | (p->DhcpEnabled ? W2_DHCP : 0);
                 snprintf(row->address, sizeof(row->address), "%s", p->IpAddressList.IpAddress.String);
                 snprintf(row->description, sizeof(row->description), "%.*s", (int)sizeof(row->description) - 1,
                          p->Description);
@@ -1085,7 +1093,8 @@ void stations_command_bound(const struct w2_command_msg *c, ULONG binding, struc
             append(r, "Last failure during: %s\n", phases[s->failed_phase]);
         if (s->phase == IDLE && s->failed_phase == HANDSHAKE &&
             (s->error == ERROR_TIMEOUT || s->error == ERROR_CONNECTION_ABORTED || s->error == ERROR_LOGON_FAILURE))
-            append(r, "WPA2 authentication did not complete. Check the passphrase and run connect again.\n");
+            append(r, s->failed_after_m2 ? "WPA2 stopped after message 2. Check the passphrase and run connect again.\n"
+                                         : "WPA2 stopped before message 2 was sent.\n");
         if (s->phase == IDLE && s->failed_phase == JOIN && s->error == ERROR_TIMEOUT)
             append(r, "Association timed out. Run connect to try again.\n");
         if (s->failed_phase == SEARCH && s->error == ERROR_NOT_FOUND)

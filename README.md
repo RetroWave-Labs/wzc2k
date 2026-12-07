@@ -28,7 +28,9 @@ Uninstalling wzc2k restores the previous settings and restarts `WZCSVC` if it wa
    A connect request returns before authentication completes. Status reports errors as Win32 codes.
    If a manual connection reaches the access point but association or WPA2 authentication fails,
    the service stops that attempt. Error 1460 means the reported stage timed out. Check the
-   passphrase if WPA2 timed out, then choose **Connect** again. A previously saved password
+   passphrase if the exchange stopped after message 2. A timeout before message 2 also occurs
+   when no EAPOL exchange starts. After WPA2 succeeds, the tray distinguishes DHCP wait,
+   an unconfigured static address and a link-local IPv4 address. A previously saved password
    is replaced only after the new password authenticates successfully.
    Verify the DHCP server and gateway with `ipconfig /all`. Disable the VM's emulated Ethernet
    adapter for a Wi-Fi-only LAN test.
