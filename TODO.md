@@ -8,8 +8,17 @@
 
 ## Hardware follow-up
 
-Use Windows 2000 SP4 on the Mini 311 to test standby while connected and after an explicit disconnect.
-Check EAPOL drop counters before and after the test. Repeat driver reset or disable/enable on the USB adapter.
+On the Mini 311 running Windows 2000 SP4, record the interface GUID and counters from `wzc2k status`.
+Keep the adapter installed throughout both standby tests.
+
+- [ ] Connect to a saved network, enter standby and resume. Check for automatic WPA2 authentication,
+  a usable IPv4 address and a ping to the gateway through the wireless interface.
+- [ ] Run `wzc2k disconnect`, enter standby and resume. Check that the adapter stays idle until an explicit connection.
+- [ ] With LAN traffic active, trigger a GTK renewal at the test AP. Record the counters before and after,
+  and check that traffic continues. A change in the incomplete-frame counter on a vendor miniport is
+  evidence to investigate its short-lookahead path.
+- [ ] Reset or disable/enable the USB adapter. Record whether NDIS retained the binding or created a new one
+  and check that its saved profile reconnects.
 
 ## Platform scope
 

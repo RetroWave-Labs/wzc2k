@@ -48,6 +48,12 @@ Uninstalling wzc2k restores the previous settings and restarts `WZCSVC` if it wa
    Setup prints HRESULTs or Win32 errors. Network component diagnostics are in
    `%SystemRoot%\setupapi.log`.
 
+When upgrading from a package with an older `wzc2kio.sys`, run `wzc2k-setup.exe uninstall`
+before installing the new package. Setup reuses an existing NetTrans binding on an ordinary install.
+Uninstall preserves saved networks. After installation, `wzc2k status` on a bound adapter shows
+the EAPOL queue-full and incomplete-frame counters when the new protocol is loaded.
+The counters start at zero on each binding and remain cumulative across a reset on that binding.
+
 The tray, CLI and service install under `%SystemRoot%\System32`. The LocalSystem service owns the EAPOL
 session. Local interactive users can manage the shared profiles for each adapter. Local administrators can
 explicitly display a saved passphrase with `wzc2k show-key "your SSID"`. Setup restricts the profile
