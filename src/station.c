@@ -37,6 +37,8 @@ struct station {
     enum phase phase, failed_phase;
     DWORD since, generation, group_serial, error, profile_error;
     DWORD random_error;
+    struct w2_oid_result last_oid_failure;
+    BOOL legacy_oids;
     RSNA_STATUS rsna_error;
     const char *rejected_message;
     BOOL seen, want, saved, radio, installed, pairwise_active, load_pending;
@@ -84,14 +86,73 @@ static DWORD io(ULONG op, ULONG id, ULONG oid, const void *payload, ULONG length
     SecureZeroMemory(&input, sizeof(input.r) + length);
     return error;
 }
+/* The station lock serializes service commands and ticks, including both scratch buffers. */
+static struct {
+    struct w2_oid_result result;
+    BYTE data[W2_MAX_OID];
+} oid_reply;
+static DWORD oid_call(struct station *s, BOOL writing, ULONG oid, const void *input, DWORD length, void *out,
+                      DWORD capacity, DWORD *used, DWORD *needed)
+{
+    DWORD bytes, err;
+    *used = *needed = 0;
+    for (unsigned attempt = 0; !s->legacy_oids; ++attempt) {
+        err = io(writing ? W2_SET_RESULT : W2_QUERY_RESULT, s->adapter.id, oid, input, length, &oid_reply,
+                 sizeof(oid_reply.result) + capacity, &bytes);
+        if (err == ERROR_INVALID_FUNCTION || (err == ERROR_INVALID_PARAMETER && capacity == W2_MAX_OID)) {
+            s->legacy_oids = TRUE;
+            break;
+        }
+        if (err)
+            return err;
+        if (bytes < sizeof(oid_reply.result) || bytes - sizeof(oid_reply.result) > capacity ||
+            oid_reply.result.oid != oid)
+            return ERROR_INVALID_DATA;
+        if (!oid_reply.result.status) {
+            *used = bytes - sizeof(oid_reply.result);
+            if (*used)
+                memcpy(out, oid_reply.data, *used);
+            return 0;
+        }
+        s->last_oid_failure = oid_reply.result;
+        *needed = oid_reply.result.needed;
+        switch (oid_reply.result.status) {
+        case 0xc0010014: /* NDIS_STATUS_INVALID_LENGTH */
+        case 0xc0010016: /* NDIS_STATUS_BUFFER_TOO_SHORT */
+            return ERROR_INSUFFICIENT_BUFFER;
+        case 0xc00000bb: /* NDIS_STATUS_NOT_SUPPORTED */
+            return ERROR_NOT_SUPPORTED;
+        case 0xc001000d: /* NDIS_STATUS_RESET_IN_PROGRESS */
+        case 0xc0010011: /* NDIS_STATUS_ADAPTER_NOT_READY */
+            if (writing || attempt >= 2)
+                return ERROR_NOT_READY;
+            Sleep(20);
+            break;
+        default:
+            return ERROR_GEN_FAILURE;
+        }
+    }
+    return io(writing ? W2_SET : W2_QUERY, s->adapter.id, oid, input, length, out, capacity, used);
+}
 static DWORD query(struct station *s, ULONG oid, void *out, ULONG cap, DWORD *used)
 {
-    return io(W2_QUERY, s->adapter.id, oid, NULL, 0, out, cap, used);
+    DWORD needed;
+    DWORD size = oid == OID_802_11_BSSID_LIST && !s->legacy_oids ? min(cap, 8192) : cap;
+    for (;;) {
+        DWORD err = oid_call(s, FALSE, oid, NULL, 0, out, size, used, &needed);
+        if (oid != OID_802_11_BSSID_LIST || size >= cap ||
+            (err != ERROR_INSUFFICIENT_BUFFER && !(s->legacy_oids && err == ERROR_GEN_FAILURE)))
+            return err;
+        if (!s->legacy_oids && needed > cap)
+            return err;
+        /* Some miniports omit BytesNeeded. Doubling also bounds retries if the list grows mid-scan. */
+        size = s->legacy_oids ? cap : max(needed, min(cap, size * 2));
+    }
 }
 static DWORD set(struct station *s, ULONG oid, const void *p, ULONG n)
 {
-    DWORD used;
-    return io(W2_SET, s->adapter.id, oid, p, n, NULL, 0, &used);
+    DWORD used, needed;
+    return oid_call(s, TRUE, oid, p, n, NULL, 0, &used, &needed);
 }
 static DWORD number(struct station *s, ULONG oid, ULONG n)
 {
@@ -991,6 +1052,9 @@ void stations_command_bound(const struct w2_command_msg *c, ULONG binding, struc
                s->saved          ? "yes"
                : s->load_pending ? "waiting to load"
                                  : "no");
+        if (s->last_oid_failure.status)
+            append(r, "Last failed OID: 0x%08lx, NDIS 0x%08lx, bytes needed %lu\n", s->last_oid_failure.oid,
+                   s->last_oid_failure.status, s->last_oid_failure.needed);
         if (s->error)
             append(r, "Last failure during: %s\n", phases[s->failed_phase]);
         if (s->phase == IDLE && s->failed_phase == HANDSHAKE &&

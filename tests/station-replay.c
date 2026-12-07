@@ -33,6 +33,8 @@ static BOOL other_dongle;
 static unsigned scans, disassociations, wakes, joins;
 static BOOL radio_off, ap_visible = TRUE, extra_networks, media_connected, fail_disassociate, scan_wakes_radio;
 static struct w2_bind_history history;
+static BOOL result_protocol;
+static DWORD simulated_status, required_capacity, oid_calls;
 static BOOL rng_available = TRUE;
 static BOOL WINAPI crypto_random(HCRYPTPROV handle, DWORD length, BYTE *bytes)
 {
@@ -52,6 +54,20 @@ static BOOL WINAPI transport(HANDLE device_handle, DWORD code, LPVOID input, DWO
     (void)overlapped;
     assert(code == W2_IOCTL);
     *used = 0;
+    if (r->operation == W2_QUERY_RESULT || r->operation == W2_SET_RESULT) {
+        if (result_protocol) {
+            assert(capacity >= sizeof(struct w2_oid_result));
+            ++oid_calls;
+            struct w2_oid_result result = {r->oid, simulated_status, required_capacity};
+            if (required_capacity && capacity - sizeof(result) >= required_capacity)
+                result.status = 0;
+            memcpy(output, &result, sizeof(result));
+            *used = sizeof(result);
+            return TRUE;
+        }
+        SetLastError(ERROR_INVALID_FUNCTION); /* A service upgrade can precede the protocol reboot. */
+        return FALSE;
+    }
     if (r->operation == W2_ENUM) {
         if (attached.id && !r->id) {
             assert(capacity == sizeof(attached));
@@ -476,8 +492,34 @@ static void manual_timeout_test(void)
     assert(!RegDeleteKeyW(HKEY_CURRENT_USER, test_profile_key));
     puts("Manual connection replay passed: WPA2 silence, association timeout, password correction and reconnect.");
 }
+static void oid_result_test(void)
+{
+    struct station s = {0};
+    DWORD used;
+    result_protocol = TRUE;
+    required_capacity = 18000;
+    for (unsigned i = 0; i < 2; ++i) {
+        simulated_status = i ? 0xc0010014 : 0xc0010016;
+        oid_calls = 0;
+        assert(!query(&s, OID_802_11_BSSID_LIST, scratch.bytes, sizeof(scratch.bytes), &used));
+        assert(oid_calls == 2 && s.last_oid_failure.needed == required_capacity);
+    }
+    required_capacity = W2_MAX_OID + 1;
+    oid_calls = 0;
+    assert(query(&s, OID_802_11_BSSID_LIST, scratch.bytes, sizeof(scratch.bytes), &used) == ERROR_INSUFFICIENT_BUFFER);
+    assert(oid_calls == 1);
+    required_capacity = 0;
+    simulated_status = 0xc001000d;
+    oid_calls = 0;
+    assert(query(&s, OID_802_11_BSSID, scratch.bytes, 6, &used) == ERROR_NOT_READY && oid_calls == 3);
+    oid_calls = 0;
+    assert(set(&s, OID_802_11_ADD_KEY, NULL, 0) == ERROR_NOT_READY && oid_calls == 1);
+    assert(s.last_oid_failure.oid == OID_802_11_ADD_KEY && s.last_oid_failure.status == simulated_status);
+    result_protocol = FALSE;
+}
 int main(void)
 {
+    oid_result_test();
     struct station s = {.saved = TRUE, .want = TRUE, .phase = HANDSHAKE};
     BYTE nonce[32] = {9}, counter[8] = {0}, ptk[48], pmk[32], wrapped[32];
     BYTE kde[24] = {221, 22, 0, 15, 172, 1, 1, 0};

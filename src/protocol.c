@@ -84,7 +84,8 @@ static void NTAPI transfer_done(NDIS_HANDLE c, PNDIS_PACKET p, NDIS_STATUS s, UI
     (void)n;
 }
 
-static NDIS_STATUS request(struct binding *b, BOOLEAN set, ULONG oid, void *data, ULONG length, ULONG *used)
+static NDIS_STATUS request(struct binding *b, BOOLEAN set, ULONG oid, void *data, ULONG length, ULONG *used,
+                           ULONG *needed)
 {
     NDIS_REQUEST r = {0};
     NDIS_STATUS status;
@@ -95,6 +96,8 @@ static NDIS_STATUS request(struct binding *b, BOOLEAN set, ULONG oid, void *data
     KeClearEvent(&b->done);
     NdisRequest(&status, b->handle, &r);
     status = wait_for(b, status);
+    if (needed)
+        *needed = set ? r.DATA.SET_INFORMATION.BytesNeeded : r.DATA.QUERY_INFORMATION.BytesNeeded;
     *used = set ? 0 : r.DATA.QUERY_INFORMATION.BytesWritten;
     return status;
 }
@@ -211,7 +214,8 @@ static void NTAPI bind_adapter(PNDIS_STATUS out, NDIS_HANDLE ctx, PNDIS_STRING n
         goto done;
     step = W2_INFRA;
     record_step(attempt, step, NDIS_STATUS_PENDING);
-    if ((s = request(b, FALSE, OID_802_11_INFRASTRUCTURE_MODE, &value, sizeof(value), &used)) != NDIS_STATUS_SUCCESS)
+    if ((s = request(b, FALSE, OID_802_11_INFRASTRUCTURE_MODE, &value, sizeof(value), &used, NULL)) !=
+        NDIS_STATUS_SUCCESS)
         goto close;
     step = W2_PACKETS;
     NdisAllocatePacketPool(&s, &b->packets, 1, 0);
@@ -225,13 +229,15 @@ static void NTAPI bind_adapter(PNDIS_STATUS out, NDIS_HANDLE ctx, PNDIS_STRING n
     value = NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_BROADCAST | NDIS_PACKET_TYPE_MULTICAST;
     step = W2_MULTICAST;
     record_step(attempt, step, NDIS_STATUS_PENDING);
-    if ((s = request(b, TRUE, OID_802_3_MULTICAST_LIST, group, sizeof(group), &used)) != NDIS_STATUS_SUCCESS)
+    if ((s = request(b, TRUE, OID_802_3_MULTICAST_LIST, group, sizeof(group), &used, NULL)) != NDIS_STATUS_SUCCESS)
         goto close;
     step = W2_FILTER;
     record_step(attempt, step, NDIS_STATUS_PENDING);
-    if ((s = request(b, TRUE, OID_GEN_CURRENT_PACKET_FILTER, &value, sizeof(value), &used)) != NDIS_STATUS_SUCCESS)
+    if ((s = request(b, TRUE, OID_GEN_CURRENT_PACKET_FILTER, &value, sizeof(value), &used, NULL)) !=
+        NDIS_STATUS_SUCCESS)
         goto close;
-    if (request(b, FALSE, OID_GEN_MEDIA_CONNECT_STATUS, &value, sizeof(value), &used) == NDIS_STATUS_SUCCESS && !value)
+    if (request(b, FALSE, OID_GEN_MEDIA_CONNECT_STATUS, &value, sizeof(value), &used, NULL) == NDIS_STATUS_SUCCESS &&
+        !value)
         status_change(b, NDIS_STATUS_MEDIA_CONNECT, NULL, 0);
     b->info.id = InterlockedIncrement(&serial);
     lock();
@@ -327,9 +333,14 @@ static NTSTATUS control(void *data, ULONG in, ULONG capacity, ULONG *used)
     struct w2_request r;
     PLIST_ENTRY node;
     ULONG index = 0;
-    if (in < sizeof(r) || in > W2_MAX_OID + sizeof(r) || capacity > W2_MAX_OID)
+    if (in < sizeof(r) || in > W2_MAX_OID + sizeof(r))
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&r, data, sizeof(r));
+    BOOLEAN extended = r.operation == W2_QUERY_RESULT || r.operation == W2_SET_RESULT;
+    if (extended && capacity < sizeof(struct w2_oid_result))
+        return STATUS_BUFFER_TOO_SMALL;
+    if (capacity > W2_MAX_OID + (extended ? sizeof(struct w2_oid_result) : 0))
+        return STATUS_INVALID_PARAMETER;
     if (r.operation == W2_BIND_HISTORY) {
         KIRQL irql;
         if (capacity < sizeof(history))
@@ -381,10 +392,25 @@ static NTSTATUS control(void *data, ULONG in, ULONG capacity, ULONG *used)
         UCHAR *payload = (UCHAR *)data + sizeof(r);
         if (r.operation == W2_TX)
             return send_frame(b, payload, in - sizeof(r)) == NDIS_STATUS_SUCCESS ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-        BOOLEAN set = r.operation == W2_SET;
-        if ((!set && r.operation != W2_QUERY) || !permitted(r.oid, set))
+        BOOLEAN set = r.operation == W2_SET || r.operation == W2_SET_RESULT;
+        if ((!set && r.operation != W2_QUERY && r.operation != W2_QUERY_RESULT) || !permitted(r.oid, set))
             return STATUS_INVALID_DEVICE_REQUEST;
-        NDIS_STATUS ns = request(b, set, r.oid, set ? (void *)payload : data, set ? in - sizeof(r) : capacity, used);
+        struct w2_oid_result result = {.oid = r.oid};
+        ULONG prefix = extended ? sizeof(result) : 0;
+        NDIS_STATUS ns = request(b, set, r.oid, set ? payload : (UCHAR *)data + prefix,
+                                 set ? in - sizeof(r) : capacity - prefix, used, &result.needed);
+        if (extended) {
+            result.status = ns;
+            if (ns != NDIS_STATUS_SUCCESS)
+                *used = 0;
+            if (*used > capacity - prefix) {
+                *used = 0;
+                return STATUS_DATA_ERROR;
+            }
+            RtlCopyMemory(data, &result, prefix);
+            *used += prefix;
+            return STATUS_SUCCESS;
+        }
         if (ns == NDIS_STATUS_SUCCESS && *used <= capacity)
             return STATUS_SUCCESS;
         *used = 0;
