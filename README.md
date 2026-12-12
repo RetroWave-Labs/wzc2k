@@ -169,6 +169,8 @@ the NSIS uninstaller and plug-ins.
 Use three decimal components in `VERSION`, for example `0.2.2`. This produces file version
 `0.2.2.0` for the driver, INF, applications and installer. Pushing a matching numeric tag
 runs the Release workflow on Ubuntu 24.04 and publishes the setup EXE and ZIP to GitHub Releases.
+To publish an existing tag, run `gh workflow run release.yml --ref master -f tag=0.2.2`
+with the desired version. The build checks out that tag and verifies its own `VERSION` file.
 The workflow skips publication under `act`. To test it locally with Docker, run
 
 ```sh

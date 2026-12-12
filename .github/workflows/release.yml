@@ -4,24 +4,42 @@ name: Release
 on:
   push:
     tags: ['[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish (e.g. 0.2.2)
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release:
-    if: startsWith(github.ref, 'refs/tags/') && !github.event.deleted
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-24.04
-    concurrency: release-${{ github.ref }}
+    concurrency: release-${{ inputs.tag || github.ref_name }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      - name: Validate release tag
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a major.minor.patch tag." >&2
+            exit 1
+          fi
+
       - name: Check out wzc2k
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
           persist-credentials: false
 
       - name: Check release version
         run: |
-          if [[ "$GITHUB_REF_NAME" != "$(cat VERSION)" || ! "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "$RELEASE_TAG" != "$(cat VERSION)" ]]; then
             echo "The release tag must match VERSION (major.minor.patch)." >&2
             exit 1
           fi
@@ -42,7 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           assets=("build/wzc2k-$tag-setup.exe" "build/wzc2k-$tag-win2k-i386.zip")
           if release=$(gh release view "$tag" --json assets,isDraft); then
             for file in "${assets[@]}"; do
