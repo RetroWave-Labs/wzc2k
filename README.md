@@ -6,6 +6,8 @@ The package includes a Win32 tray application and a command-line client for the 
 On a Windows 2000 SP4 x86 guest, version 0.1.0.3 connected the BCM43143 to a
 WPA2-Personal network, obtained a DHCP lease and carried bidirectional LAN traffic.
 
+[<img src="docs/wzc2ktray.png" width="471" alt="Wireless Networks on Windows 2000 with sample SSIDs">](docs/wzc2ktray.png)
+
 ## Install on a test guest
 
 **Keep the Windows Wireless Configuration service (`WZCSVC`) stopped while using wzc2k.**
@@ -137,6 +139,16 @@ Run `make test-service test-pipe` for the controller and IPC replays. With Wine 
 available, `make test-tray` exercises both languages, icon sets and USB arrival/removal with a simulated adapter.
 The unstripped protocol driver and its map are next to the ZIP. The build uses a generated
 MinGW header in the output directory.
+
+### Tray screenshots
+
+Run `make screenshots` to build `build/screenshots/wzc2ktray.exe` separately from the release ZIP.
+Choose **Exit** from the installed tray icon's menu, leave the service running and launch this copy
+directly. It assigns sample names to SSIDs in order of first appearance and keeps them across
+refreshes and dialogs until exit. Hidden networks keep their usual label.
+
+Only the displayed network names change. Actions still affect real networks and saved profiles.
+Check for IP addresses, adapter details and visible passwords before sharing a screenshot.
 
 ### Independent WPA2 interoperability test
 

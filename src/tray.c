@@ -107,6 +107,33 @@ static void ssid_text(const BYTE *ssid, UINT n, WCHAR out[129])
         lstrcpynW(out, label(S_HIDDEN), 129);
         return;
     }
+#ifdef W2_SCREENSHOTS
+    /* Assign names on first display, independent of signal strength and profile order. */
+    static const WCHAR *const names[] = {
+        L"Maple House", L"Studio 54",   L"Greenhouse", L"Cafe Luna",   L"HomeLab",    L"Bluebird",
+        L"Library",     L"Casa Verde",  L"Northwind",  L"Oak Street",  L"Guest WiFi", L"Solstice",
+        L"Orion",       L"Garden Flat", L"Workshop",   L"Riverside",   L"Atlas",      L"Terrace",
+        L"Mercury",     L"The Loft",    L"Sunflower",  L"Paper Plane", L"Juniper",    L"West Wing",
+    };
+    static struct w2_network seen[W2_STATIONS * (W2_NETWORKS + W2_PROFILES)];
+    static UINT count;
+    UINT i = 0;
+    while (i < count && (seen[i].length != n || memcmp(seen[i].ssid, ssid, n)))
+        ++i;
+    if (i == count) {
+        if (count == ARRAYSIZE(seen) || n > sizeof(seen[i].ssid)) {
+            lstrcpynW(out, label(S_HIDDEN), 129);
+            return;
+        }
+        seen[i].length = n;
+        memcpy(seen[i].ssid, ssid, n);
+        ++count;
+    }
+    if (i < ARRAYSIZE(names))
+        lstrcpynW(out, names[i], 129);
+    else
+        swprintf(out, 129, L"WiFi-%03u", i + 1);
+#else
     /* Render arbitrary octets losslessly when not valid printable UTF-8. */
     char roundtrip[33];
     int chars = MultiByteToWideChar(CP_UTF8, 0, (const char *)ssid, n, out, 128);
@@ -131,6 +158,7 @@ static void ssid_text(const BYTE *ssid, UINT n, WCHAR out[129])
         }
     }
     *p = 0;
+#endif
 }
 static BOOL same(const struct w2_adapter *a, const struct w2_adapter *b)
 {
@@ -1162,9 +1190,19 @@ static int run_tray(HINSTANCE inst, LANGID lang, BOOL background)
     if (!singleton)
         return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+#ifdef W2_SCREENSHOTS
+        /* Never forward a screenshot request to an instance showing real SSIDs. */
+        LANGID ui = lang ? lang : (LANGID)read_preference(L"TrayLanguage");
+        MessageBoxW(NULL,
+                    PRIMARYLANGID(ui ? ui : GetUserDefaultUILanguage()) == LANG_ITALIAN
+                        ? L"Seleziona prima Esci dal menu dell'icona di wzc2k."
+                        : L"Choose Exit from the wzc2k tray menu first.",
+                    L"wzc2k", MB_OK);
+#else
         HWND other = FindWindowW(HOST_CLASS, NULL);
         if (other && !background)
             PostMessageW(other, WM_SHOW_NETWORKS, lang, 0);
+#endif
         CloseHandle(singleton);
         return 0;
     }

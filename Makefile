@@ -11,13 +11,15 @@ USERFLAGS := -Wl,--subsystem,console:5.0,--major-os-version,5,--minor-os-version
 FILES := $(addprefix $(PKG)/,wzc2kio.sys wzc2k.exe wzc2ksvc.exe wzc2ktray.exe wzc2k-setup.exe wzc2kio.inf LICENSE README.md)
 .DEFAULT_GOAL := archive
 .DELETE_ON_ERROR:
-.PHONY: package archive test
+.PHONY: package archive screenshots test
 package: $(FILES)
 	python3 tools/check-images.py $(filter %.exe %.sys,$(FILES))
+screenshots: $(OUT)/screenshots/wzc2ktray.exe
+	python3 tools/check-images.py "$<"
 archive: $(OUT)/wzc2k-win2k-i386.zip
 $(OUT)/wzc2k-win2k-i386.zip: $(FILES) tools/archive-package.py | package
 	python3 tools/archive-package.py "$@" $(FILES)
-$(PKG) $(OUT)/ddk:
+$(PKG) $(OUT)/ddk $(OUT)/screenshots:
 	mkdir -p "$@"
 $(OUT)/ddk/ndis.h: tools/mingw-ndis.py $(DDK)/ndis.h | $(OUT)/ddk
 	python3 $< "$(DDK)" "$@"
@@ -29,7 +31,10 @@ $(PKG)/wzc2k.exe: src/cli.c src/client.c src/client.h src/wire.h Makefile | $(PK
 	$(CC) $(CFLAGS) $(USERFLAGS) -municode -s src/cli.c src/client.c -ladvapi32 -o $@
 $(OUT)/tray.o: packaging/tray.rc src/trayres.h $(wildcard packaging/icons/*.ico) | $(PKG)
 	$(CROSS)windres --codepage=65001 -Isrc -Ipackaging/icons -i $< -o $@
-$(PKG)/wzc2ktray.exe: src/tray.c src/client.c src/client.h src/access.h src/wire.h src/trayres.h $(OUT)/tray.o Makefile | $(PKG)
+$(PKG)/wzc2ktray.exe: | $(PKG)
+$(OUT)/screenshots/wzc2ktray.exe: private override CFLAGS += -DW2_SCREENSHOTS
+$(OUT)/screenshots/wzc2ktray.exe: $(OUT)/epoch | $(OUT)/screenshots
+$(PKG)/wzc2ktray.exe $(OUT)/screenshots/wzc2ktray.exe: src/tray.c src/client.c src/client.h src/access.h src/wire.h src/trayres.h $(OUT)/tray.o Makefile
 	$(CC) $(CFLAGS) $(subst console:5.0,windows:5.0,$(USERFLAGS)) -municode -s src/tray.c src/client.c $(OUT)/tray.o -lcomctl32 -lshell32 -luser32 -ladvapi32 -o $@
 $(PKG)/wzc2ksvc.exe: src/service.c src/station.c src/station.h src/wire.h $(RSNA) $(wildcard vendor/rsna/*.h) Makefile | $(PKG)
 	$(CC) $(CFLAGS) $(USERFLAGS) -DRSNA_USE_STDINT -Ivendor/rsna -s src/service.c src/station.c $(RSNA) -liphlpapi -lcrypt32 -ladvapi32 -o $@
@@ -37,6 +42,9 @@ $(PKG)/wzc2k-setup.exe: src/setup.c Makefile | $(PKG)
 	$(CC) $(CFLAGS) $(USERFLAGS) -municode -s $< -lole32 -luuid -lsetupapi -ladvapi32 -luser32 -o $@
 $(PKG)/wzc2kio.inf: packaging/wzc2kio.inf | $(PKG)
 	sed 's/$$/\r/' "$<" > "$@"
+# The release ZIP does not include repository screenshots.
+$(PKG)/README.md: README.md Makefile | $(PKG)
+	sed '/docs\/wzc2ktray\.png/d' "$<" > "$@"
 $(PKG)/%: % | $(PKG)
 	cp "$<" "$@"
 test: | $(PKG)
