@@ -161,6 +161,26 @@ static HANDLE endpoint(const WCHAR *name, const WCHAR *acl)
         SetLastError(error);
     return p;
 }
+/* Setup normally disables WZCSVC. Respect an administrator who started it
+ * again instead of sending EAPOL from a second manager on the same adapter. */
+static DWORD check_native_service(void)
+{
+    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!manager)
+        return GetLastError();
+    SC_HANDLE native = OpenServiceW(manager, L"WZCSVC", SERVICE_QUERY_STATUS);
+    DWORD err = native ? ERROR_SUCCESS : GetLastError();
+    if (native) {
+        SERVICE_STATUS st;
+        if (!QueryServiceStatus(native, &st))
+            err = GetLastError();
+        else if (st.dwCurrentState != SERVICE_STOPPED)
+            err = ERROR_BUSY;
+        CloseServiceHandle(native);
+    }
+    CloseServiceHandle(manager);
+    return err == ERROR_SERVICE_DOES_NOT_EXIST ? ERROR_SUCCESS : err;
+}
 static void WINAPI run(DWORD argc, LPWSTR *argv)
 {
     (void)argc;
@@ -180,6 +200,12 @@ static void WINAPI run(DWORD argc, LPWSTR *argv)
         return;
     }
     report(SERVICE_START_PENDING, 0);
+    err = check_native_service();
+    if (err) {
+        report(SERVICE_STOPPED, err);
+        CloseHandle(stop_event);
+        return;
+    }
     HANDLE pipe = endpoint(W2_PIPE, management_acl);
     if (pipe != INVALID_HANDLE_VALUE)
         view = endpoint(W2_VIEW_PIPE, management_acl);

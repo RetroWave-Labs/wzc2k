@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (c) 2026 Gianluigi Tiesi <sherpya@gmail.com>
+ */
+#include <windows.h>
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
+#if defined(RES_wzc2kio)
+#define DESCRIPTION "wzc2k wireless configuration protocol"
+#define FILENAME "wzc2kio.sys"
+#elif defined(RES_wzc2k)
+#define DESCRIPTION "wzc2k command-line client"
+#define FILENAME "wzc2k.exe"
+#elif defined(RES_wzc2ksvc)
+#define DESCRIPTION "wzc2k Wireless Configuration service"
+#define FILENAME "wzc2ksvc.exe"
+#elif defined(RES_wzc2k_setup)
+#define DESCRIPTION "wzc2k installation helper"
+#define FILENAME "wzc2k-setup.exe"
+#elif defined(RES_wzc2ktray)
+#include "tray.rc"
+#define DESCRIPTION "wzc2k Wireless Networks"
+#define FILENAME "wzc2ktray.exe"
+#else
+#error Unknown wzc2k image
+#endif
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+1 VERSIONINFO
+FILEVERSION W2_WORDS
+PRODUCTVERSION W2_WORDS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+#ifdef RES_wzc2kio
+FILETYPE VFT_DRV
+FILESUBTYPE VFT2_DRV_NETWORK
+#else
+FILETYPE VFT_APP
+FILESUBTYPE 0
+#endif
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", DESCRIPTION
+            VALUE "FileVersion", STR(W2_VERSION) ".0"
+            VALUE "InternalName", FILENAME
+            VALUE "OriginalFilename", FILENAME
+            VALUE "LegalCopyright", "Copyright (C) 2026 Gianluigi Tiesi <sherpya@gmail.com>"
+            VALUE "ProductName", "wzc2k"
+            VALUE "ProductVersion", STR(W2_VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

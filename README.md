@@ -8,20 +8,26 @@ WPA2-Personal network, obtained a DHCP lease and carried bidirectional LAN traff
 
 [<img src="docs/wzc2ktray.png" width="471" alt="Wireless Networks on Windows 2000 with sample SSIDs">](docs/wzc2ktray.png)
 
-## Install on a test guest
+## Installation
 
 **Keep the Windows Wireless Configuration service (`WZCSVC`) stopped while using wzc2k.**
 Setup saves its startup type and running state, then stops and disables it for the whole machine.
 On Windows 2000 SP4 this also disables the Microsoft 802.1X client on wired Ethernet.
 Uninstalling wzc2k restores the previous settings and restarts `WZCSVC` if it was running.
+The wizard asks before stopping a running service. If an administrator later starts `WZCSVC`,
+the next wzc2k service start returns error 170 (busy) until `WZCSVC` stops. There is no background
+watchdog. Avoid installation over a remote connection that depends on 802.1X.
 
-1. Install the Wi-Fi miniport and firmware. Check that Device Manager starts the adapter.
-2. Extract the entire wzc2k ZIP to a local directory. From an administrator prompt there, run
-   `wzc2k-setup.exe install`. Accept the Windows network component installation prompt if displayed.
-   If XP or 2000 opens its protocol chooser, use **Have Disk**, browse to `wzc2kio.inf`, and
-   select **wzc2k wireless configuration protocol**. You can also install it first from an adapter's
-   Properties → Install → Protocol → Have Disk, then run setup to activate the service.
-   Restart if setup requests it. Keep the extracted directory for uninstall.
+1. Install the Wi-Fi miniport and firmware separately. Check that Device Manager starts the adapter.
+2. On Windows 2000 SP4 or Windows XP (both x86), sign in as an administrator and run
+   `wzc2k-<version>-setup.exe` from [Releases](https://github.com/sherpya/wzc2k/releases).
+   The English/Italian wizard keeps the package in `%ProgramFiles%\wzc2k`.
+   If Windows opens the protocol chooser, use **Have Disk**, select `wzc2kio.inf` in that directory
+   and choose **wzc2k wireless configuration protocol**. Accept the unsigned component prompt if shown.
+   Restart when requested before testing the connection.
+   Setup and removal use the tray language preference, falling back to the Windows UI language
+   (English for unsupported languages). Add `/lang:it` or `/lang:en` to the wizard or helper command
+   to override it for one run, for example `wzc2k-setup.exe install /lang:it`.
 3. While disconnected, click the wireless tray icon, select your network and click **Connect**.
    To use the console, run `wzc2k list`, `wzc2k scan` and `wzc2k connect "your SSID"`.
    Enter the 8–63 printable ASCII character passphrase at the console. The CLI accepts UTF-8 encoded
@@ -44,15 +50,27 @@ Uninstalling wzc2k restores the previous settings and restarts `WZCSVC` if it wa
    connection, service restart or adapter reinsertion. `wzc2k forget "your SSID"` removes one
    network. Omitting the SSID selects the current network. Removing an inactive entry preserves
    the connection. Removing the active entry allows another saved network to connect.
-6. Run `wzc2k-setup.exe uninstall` from the extracted directory. Setup removes the service and NetTrans
-   component. It preserves saved
-   profiles for a subsequent install. After an interrupted setup, run uninstall to finish restoring.
-   Setup prints HRESULTs or Win32 errors. Network component diagnostics are in
-   `%SystemRoot%\setupapi.log`.
+6. To uninstall, select **wzc2k Wireless Configuration** in **Add/Remove Programs**.
+   Setup removes the service and NetTrans component and keeps saved profiles.
+   Check the setup details and `%SystemRoot%\setupapi.log` if a network operation fails.
 
-When upgrading from a package with an older `wzc2kio.sys`, run `wzc2k-setup.exe uninstall`
-before installing the new package. Setup reuses an existing NetTrans binding on an ordinary install.
-Uninstall preserves saved networks. After installation, `wzc2k status` on a bound adapter shows
+### Upgrades and manual setup
+
+Run the new installer to update or repair an existing installation. It reuses the NetTrans
+binding and compares the installed `wzc2kio.sys` with the packaged image. When the driver changes,
+restart Windows to load it before using the service. Setup reports a failure if it cannot replace
+the driver. Close any tools holding the file open and retry. The miniport can stay installed.
+
+For manual installation, extract the complete ZIP and run `wzc2k-setup.exe install` from an
+administrator command prompt in that directory. Use the extracted INF if prompted. Keep the
+directory for `wzc2k-setup.exe uninstall`. The wizard runs the same helper and manages its own
+Add/Remove Programs entry. Use that entry to remove wizard installations.
+
+The helper returns 0 on success, 3010 on success requiring a restart, 1 on failure and 2 for
+invalid arguments. The wizard accepts `/S` and passes `--silent` to skip the interactive protocol
+chooser. A first installation of the unsigned component may require an interactive session.
+
+After installation, `wzc2k status` on a bound adapter shows
 the EAPOL queue-full and incomplete-frame counters when the new protocol is loaded.
 The counters start at zero on each binding and remain cumulative across a reset on that binding.
 
@@ -90,9 +108,8 @@ order leaves an established connection running. At the limit, forget an entry be
 
 ## Wireless tray
 
-Setup registers `wzc2ktray.exe` for interactive logons. It also starts the tray immediately when setup and the desktop shell share a logon session. To update a 0.1.0.4 installation, extract the full new package into a
-local directory and run `wzc2k-setup.exe install` from that directory as an administrator.
-Setup stops the existing service for the update. The tray uses
+Setup registers `wzc2ktray.exe` for interactive logons. It starts the tray immediately when no
+restart is pending and setup and the desktop shell share a logon session. The tray uses
 the new service's structured status replies. Older command-line clients can still use the service.
 
 The icon appears when the service binds a wireless adapter and disappears when the last one is
@@ -135,10 +152,29 @@ compare `Profile ID` and check for `WPA2: authenticated` without running `connec
 Install GNU make, i686 MinGW-w64 GCC/binutils with DDK headers, Python 3 and pefile.
 Run `make -j4 archive` for `build/wzc2k-win2k-i386.zip` and `make test` with a native C compiler
 for the EAPOL receive replay and upstream RSNA tests. `OUT`, `CROSS` and `SOURCE_DATE_EPOCH` are selectable.
-Run `make test-service test-pipe` for the controller and IPC replays. With Wine and a display
+Run `make test-service test-pipe test-setup` for the controller, IPC and driver replacement tests.
+The latter uses disposable files without installing a service. With Wine and a display
 available, `make test-tray` exercises both languages, icon sets and USB arrival/removal with a simulated adapter.
 The unstripped protocol driver and its map are next to the ZIP. The build uses a generated
 MinGW header in the output directory.
+
+### Installer and releases
+
+Install NSIS 3 with the x86 Unicode plug-ins and 7-Zip in addition to the tools above.
+Use `make installer` for the wizard or `make -j4 test release` for both versioned packages in
+`build/`. Override `MAKENSIS` to select a different compiler. The checks compare the extracted
+payload with the ZIP inputs and verify PE versions and Windows 2000 SP4 imports, including
+the NSIS uninstaller and plug-ins.
+
+Use three decimal components in `VERSION`, for example `0.2.2`. This produces file version
+`0.2.2.0` for the driver, INF, applications and installer. Pushing a matching numeric tag
+runs the Release workflow on Ubuntu 24.04 and publishes the setup EXE and ZIP to GitHub Releases.
+The workflow skips publication under `act`. To test it locally with Docker, run
+
+```sh
+printf '{"ref":"refs/tags/%s"}\n' "$(cat VERSION)" > /tmp/wzc2k-tag.json
+act push -e /tmp/wzc2k-tag.json -P ubuntu-24.04=ghcr.io/catthehacker/ubuntu:act-24.04
+```
 
 ### Tray screenshots
 

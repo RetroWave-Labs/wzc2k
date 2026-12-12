@@ -14,7 +14,8 @@
 struct original {
     DWORD version, present, start, running;
 };
-static BOOL reboot;
+static BOOL reboot, silent, italian;
+#define MSG(en, it) (italian ? (it) : (en))
 static DWORD service_state(SC_HANDLE service, DWORD target)
 {
     SERVICE_STATUS st;
@@ -139,16 +140,22 @@ static HRESULT network(BOOL install, LPCWSTR inf)
         DWORD error = GetLastError(), needed;
         USEROBJECTFLAGS flags = {0};
         hr = HRESULT_FROM_WIN32(error);
-        if (error != ERROR_NO_CATALOG_FOR_OEM_INF ||
+        if (silent || error != ERROR_NO_CATALOG_FOR_OEM_INF ||
             !GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags, sizeof(flags), &needed) ||
             !(flags.dwFlags & WSF_VISIBLE)) {
             if (error == ERROR_NO_CATALOG_FOR_OEM_INF)
-                fputs("Run install from a logged-in administrator's desktop to select the unsigned protocol.\n",
-                      stderr);
+                fputs(
+                    MSG("Run interactive setup as an administrator to select the unsigned protocol.\n",
+                        "Esegui il setup interattivo come amministratore per selezionare il protocollo non firmato.\n"),
+                    stderr);
             goto done;
         }
-        fwprintf(stderr, L"Choose Have Disk, browse to %ls, and select the wzc2k protocol.\n", inf);
-        hr = INetCfgClassSetup_SelectAndInstall(setup, GetConsoleWindow(), &token, &component);
+        fwprintf(stderr,
+                 MSG(L"Choose Have Disk, open %ls and select the wzc2k protocol.\n",
+                     L"Scegli Disco driver, apri %ls e seleziona il protocollo wzc2k.\n"),
+                 inf);
+        HWND console = GetConsoleWindow();
+        hr = INetCfgClassSetup_SelectAndInstall(setup, IsWindowVisible(console) ? console : NULL, &token, &component);
         if (SUCCEEDED(hr)) {
             BOOL needs_restart = hr == NETCFG_S_REBOOT;
             LPWSTR id = NULL;
@@ -194,6 +201,63 @@ static DWORD path(WCHAR *out, const WCHAR *dir, const WCHAR *name)
     wcscat(out, L"\\");
     wcscat(out, name);
     return 0;
+}
+/* NetCfg keeps the installed protocol on repair. Refresh just its binary so
+ * the binding order and the journal of the original WZCSVC state survive. */
+static DWORD compare_driver(const WCHAR *source, const WCHAR *target, BOOL *same)
+{
+    *same = FALSE;
+    HANDLE a = CreateFileW(source, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (a == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    HANDLE b = CreateFileW(target, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD err = ERROR_SUCCESS;
+    if (b == INVALID_HANDLE_VALUE) {
+        err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND)
+            err = ERROR_SUCCESS;
+    } else {
+        BYTE x[4096], y[4096];
+        DWORD nx, ny;
+        for (;;) {
+            if (!ReadFile(a, x, sizeof(x), &nx, NULL) || !ReadFile(b, y, sizeof(y), &ny, NULL)) {
+                err = GetLastError();
+                break;
+            }
+            if (nx != ny || memcmp(x, y, nx))
+                break;
+            if (!nx) {
+                *same = TRUE;
+                break;
+            }
+        }
+        CloseHandle(b);
+    }
+    CloseHandle(a);
+    return err;
+}
+static DWORD update_driver(const WCHAR *dir, const WCHAR *sys)
+{
+    WCHAR source[MAX_PATH], drivers[MAX_PATH], target[MAX_PATH], staged[MAX_PATH];
+    if (path(source, dir, L"wzc2kio.sys") || path(drivers, sys, L"drivers") || path(target, drivers, L"wzc2kio.sys"))
+        return ERROR_BAD_PATHNAME;
+    BOOL same;
+    DWORD err = compare_driver(source, target, &same);
+    if (err || same)
+        return err;
+    puts(MSG("Updating the protocol driver.", "Aggiornamento del driver di protocollo."));
+    /* Stage on the same volume. Never truncate the active image or queue a
+     * replacement that might run after a subsequent uninstall. */
+    if (!GetTempFileNameW(drivers, L"w2k", 0, staged))
+        return GetLastError();
+    if (!CopyFileW(source, staged, FALSE) || !SetFileAttributesW(staged, FILE_ATTRIBUTE_NORMAL) ||
+        !MoveFileExW(staged, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        err = GetLastError();
+        DeleteFileW(staged);
+        return err;
+    }
+    reboot = TRUE;
+    return ERROR_SUCCESS;
 }
 static DWORD named_service(SC_HANDLE scm, const WCHAR *svc, BOOL install)
 {
@@ -289,7 +353,8 @@ static void launch_tray(const WCHAR *tray)
         !(flags.dwFlags & WSF_VISIBLE))
         return;
     if (!same_shell_logon()) {
-        puts("Start wzc2ktray.exe from the interactive account, or sign in again.");
+        puts(MSG("Start wzc2ktray.exe from the interactive account, or sign in again.",
+                 "Avvia wzc2ktray.exe dal desktop o accedi nuovamente a Windows."));
         return;
     }
     STARTUPINFOW si = {.cb = sizeof(si)};
@@ -300,7 +365,10 @@ static void launch_tray(const WCHAR *tray)
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     } else {
-        fprintf(stderr, "Tray startup failed (error %lu). Run wzc2ktray.exe or sign in again.\n", GetLastError());
+        fprintf(stderr,
+                MSG("Tray startup failed (error %lu). Run wzc2ktray.exe or sign in again.\n",
+                    "Errore %lu durante l'avvio dell'icona. Esegui wzc2ktray.exe o accedi nuovamente.\n"),
+                GetLastError());
     }
 }
 /* Apply the same protected ACL to upgraded keys and to new installations.
@@ -423,6 +491,8 @@ static DWORD setup(BOOL install)
     if (e)
         goto done;
     if (!install) {
+        puts(MSG("Removing wzc2k and restoring the previous wireless settings.",
+                 "Rimozione di wzc2k e ripristino delle impostazioni wireless precedenti."));
         e = remove_install(scm, &o, service, cli, tray, inf);
         goto done;
     }
@@ -440,7 +510,8 @@ static DWORD setup(BOOL install)
             goto done;
         }
     }
-    puts("Installing the wireless service, console and tray application.");
+    puts(MSG("Installing the wireless service, console and tray application.",
+             "Installazione del servizio wireless, della console e dell'applicazione per l'area di notifica."));
     const WCHAR *destinations[] = {service, cli, tray};
     for (size_t i = 0; i < ARRAYSIZE(destinations); ++i) {
         const WCHAR *destination = destinations[i];
@@ -452,24 +523,30 @@ static DWORD setup(BOOL install)
             goto rollback;
         }
     }
-    puts("Installing the NDIS protocol binding.");
+    puts(MSG("Installing the NDIS protocol binding.", "Installazione del protocollo NDIS."));
     HRESULT hr = network(TRUE, inf);
     if (FAILED(hr)) {
         e = hr;
         goto rollback;
     }
-    puts("Switching the connection manager.");
+    if (!reboot && (e = update_driver(dir, sys)))
+        goto rollback;
+    puts(MSG("Switching the connection manager.", "Attivazione del gestore delle connessioni."));
     if ((e = native_service(scm, &o, FALSE)) || (e = named_service(scm, service, TRUE)))
         goto rollback;
     if ((e = tray_startup(tray, TRUE)))
         goto rollback;
-    launch_tray(tray);
+    if (!reboot)
+        launch_tray(tray);
     goto done;
 rollback:
     if (fresh) {
         DWORD undo = remove_install(scm, &o, service, cli, tray, inf);
         if (undo)
-            fprintf(stderr, "Rollback needs a retry: 0x%08lx. Run uninstall.\n", undo);
+            fprintf(stderr,
+                    MSG("Rollback failed (0x%08lx). Run uninstall.\n",
+                        "Ripristino non riuscito (0x%08lx). Esegui la disinstallazione.\n"),
+                    undo);
     }
 done:
     if (key)
@@ -480,25 +557,51 @@ done:
 int wmain(int argc, WCHAR **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc != 2 || (wcscmp(argv[1], L"install") && wcscmp(argv[1], L"uninstall"))) {
-        fputs("Usage: wzc2k-setup install|uninstall\n", stderr);
+    DWORD language = 0, bytes = sizeof(language), type;
+    HKEY prefs;
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\wzc2k", 0, KEY_QUERY_VALUE, &prefs)) {
+        if (RegQueryValueExW(prefs, L"TrayLanguage", NULL, &type, (BYTE *)&language, &bytes) || type != REG_DWORD ||
+            bytes != sizeof(language))
+            language = 0;
+        RegCloseKey(prefs);
+    }
+    if (language != LANG_ITALIAN && language != LANG_ENGLISH)
+        language = PRIMARYLANGID(GetUserDefaultUILanguage());
+    BOOL valid = argc >= 2 && (!wcscmp(argv[1], L"install") || !wcscmp(argv[1], L"uninstall"));
+    for (int i = 2; i < argc; ++i) {
+        if (!wcscmp(argv[i], L"--silent"))
+            silent = TRUE;
+        else if (!_wcsicmp(argv[i], L"/lang:it"))
+            language = LANG_ITALIAN;
+        else if (!_wcsicmp(argv[i], L"/lang:en"))
+            language = LANG_ENGLISH;
+        else
+            valid = FALSE;
+    }
+    italian = language == LANG_ITALIAN;
+    if (!valid) {
+        fprintf(stderr, "%s wzc2k-setup install|uninstall [--silent] [/lang:en|/lang:it]\n", MSG("Usage:", "Uso:"));
         return 2;
     }
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Global\\Wzc2kInstallation");
-    if (!mutex)
-        return 1;
-    DWORD wait = WaitForSingleObject(mutex, 0);
+    DWORD wait = mutex ? WaitForSingleObject(mutex, 0) : WAIT_FAILED;
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
-        CloseHandle(mutex);
+        if (mutex)
+            CloseHandle(mutex);
+        fputs(MSG("Could not acquire the wzc2k setup lock.\n",
+                  "Impossibile ottenere l'accesso esclusivo al setup di wzc2k.\n"),
+              stderr);
         return 1;
     }
     DWORD err = setup(!wcscmp(argv[1], L"install"));
     ReleaseMutex(mutex);
     CloseHandle(mutex);
     if (err) {
-        fprintf(stderr, "Setup failed: 0x%08lx\n", err);
+        fprintf(stderr, MSG("Setup failed (0x%08lx).\n", "Operazione non riuscita (0x%08lx).\n"), err);
         return 1;
     }
-    puts(reboot ? "Done. Restart Windows to apply the protocol binding." : "Done.");
-    return 0;
+    puts(reboot ? MSG("Done. Restart Windows to apply the changes.",
+                      "Operazione completata. Riavvia Windows per applicare le modifiche.")
+                : MSG("Done.", "Operazione completata."));
+    return reboot ? ERROR_SUCCESS_REBOOT_REQUIRED : 0;
 }
